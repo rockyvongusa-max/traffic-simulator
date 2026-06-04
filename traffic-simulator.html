@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>One-Way 3D Traffic Simulator</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: #000; font-family: Inter, Arial, sans-serif; }
+  canvas { display: block; }
+  #hud { position: absolute; top: 12px; left: 12px; color: #fff; background: rgba(0,0,0,0.45); padding: 10px 14px; border-radius: 12px; backdrop-filter: blur(6px); border: 1px solid rgba(255,255,255,0.08); pointer-events: none; user-select: none; }
+  #hud b { display: block; font-size: 13px; letter-spacing: 1px; color: #ffd24d; margin-bottom: 6px; }
+  #hud div { font-size: 12px; line-height: 1.6; color: #ffe; }
+  #controls { position: absolute; bottom: 16px; right: 16px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn { background: rgba(20,20,20,0.75); color: #fff; border: 1px solid rgba(255,255,255,0.12); border-radius: 999px; padding: 8px 12px; font-size: 12px; cursor: pointer; backdrop-filter: blur(6px); }
+  .btn:hover { background: rgba(255,255,255,0.1); }
+</style>
+</head>
+<body>
+<div id="hud">
+  <b>ONE-WAY TRAFFIC SIM</b>
+  <div id="hud-text">Vehicles: 0<br/>Lane count: 4<br/>Direction: Northbound</div>
+</div>
+<div id="controls">
+  <button class="btn" id="btn-spawn">Spawn +10</button>
+  <button class="btn" id="btn-density">Density: 50%</button>
+  <button class="btn" id="btn-camera">Camera: Overview</button>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1f2a3d);
+scene.fog = new THREE.Fog(0x1f2a3d, 40, 220);
+
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+camera.position.set(-60, 45, 70);
+camera.lookAt(0, 0, -10);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.target.set(0, 0, -10);
+
+// Lighting
+scene.add(new THREE.AmbientLight(0x8899bb, 1.2));
+
+const sun = new THREE.DirectionalLight(0xfff6d6, 2.8);
+sun.position.set(-30, 50, -20);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -120;
+sun.shadow.camera.right = 120;
+sun.shadow.camera.top = 120;
+sun.shadow.camera.bottom = -120;
+scene.add(sun);
+
+// Ground
+const groundGeo = new THREE.PlaneGeometry(300, 300);
+const groundMat = new THREE.MeshStandardMaterial({ color: 0x3a4a3a, roughness: 0.9 });
+const ground = new THREE.Mesh(groundGeo, groundMat);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// Road geometry - one-way multi-lane going north (-Z direction)
+const roadGroup = new THREE.Group();
+scene.add(roadGroup);
+
+const roadWidth = 14;
+const roadLength = 200;
+const roadGeo = new THREE.PlaneGeometry(roadWidth, roadLength);
+const roadMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.85 });
+const road = new THREE.Mesh(roadGeo, roadMat);
+road.rotation.x = -Math.PI / 2;
+road.position.y = 0.03;
+road.receiveShadow = true;
+roadGroup.add(road);
+
+// Lane markings
+function addDashedLine(zStart, zEnd, xPos) {
+  const dashLen = 3;
+  const gapLen = 3;
+  const y = 0.05;
+  const geo = new THREE.PlaneGeometry(0.2, dashLen);
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.3 });
+  let z = zStart;
+  while (z > zEnd) {
+    const dash = new THREE.Mesh(geo, mat);
+    dash.rotation.x = -Math.PI / 2;
+    dash.position.set(xPos, y, z - dashLen / 2);
+    roadGroup.add(dash);
+    z -= dashLen + gapLen;
+  }
+}
+
+addDashedLine(80, -80, -3.5);
+addDashedLine(80, -80, 0);
+addDashedLine(80, -80, 3.5);
+
+// Edge lines
+function addEdgeLine(zStart, zEnd, xPos) {
+  const geo = new THREE.PlaneGeometry(0.25, Math.abs(zEnd - zStart));
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.25 });
+  const line = new THREE.Mesh(geo, mat);
+  line.rotation.x = -Math.PI / 2;
+  line.position.set(xPos, 0.05, (zStart + zEnd) / 2);
+  roadGroup.add(line);
+}
+addEdgeLine(80, -80, -7);
+addEdgeLine(80, -80, 7);
+
+// Sidewalks
+function addSidewalk(xPos, width) {
+  const geo = new THREE.PlaneGeometry(width, roadLength);
+  const mat = new THREE.MeshStandardMaterial({ color: 0xbbaa99, roughness: 0.9 });
+  const sw = new THREE.Mesh(geo, mat);
+  sw.rotation.x = -Math.PI / 2;
+  sw.position.set(xPos + (xPos > 0 ? width / 2 : -width / 2), 0.02, 0);
+  sw.receiveShadow = true;
+  roadGroup.add(sw);
+}
+addSidewalk(-7, 3);
+addSidewalk(7, 3);
+
+// Streetlights
+function addStreetlight(xPos, zStart, zEnd, step) {
+  for (let z = zStart; z >= zEnd; z -= step) {
+    const poleGeo = new THREE.CylinderGeometry(0.1, 0.1, 6);
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x222222 });
+    const pole = new THREE.Mesh(poleGeo, poleMat);
+    pole.position.set(xPos, 3, z);
+    pole.castShadow = true;
+    roadGroup.add(pole);
+
+    const armGeo = new THREE.BoxGeometry(1.5, 0.1, 0.1);
+    const arm = new THREE.Mesh(armGeo, poleMat);
+    arm.position.set(xPos + (xPos > 0 ? 0.6 : -0.6), 5.8, z);
+    roadGroup.add(arm);
+
+    const light = new THREE.PointLight(0xffe4a8, 12, 18);
+    light.position.set(xPos + (xPos > 0 ? 1.2 : -1.2), 5.5, z);
+    roadGroup.add(light);
+
+    const bulbGeo = new THREE.SphereGeometry(0.15, 8, 8);
+    const bulbMat = new THREE.MeshStandardMaterial({ color: 0xfff4c8, emissive: 0xfff4c8, emissiveIntensity: 1.2 });
+    const bulb = new THREE.Mesh(bulbGeo, bulbMat);
+    bulb.position.copy(light.position);
+    roadGroup.add(bulb);
+  }
+}
+addStreetlight(-9.5, 80, -80, 20);
+addStreetlight(9.5, 80, -80, 20);
+
+// Lane center X positions (all lanes moving north: +x to -x direction)
+const laneX = [-6, -2, 2, 6];
+const laneColors = [0xe74c3c, 0xf39c12, 0x3498db, 0x2ecc71];
+
+function makeCar(color, lane) {
+  const group = new THREE.Group();
+  group.userData = { lane, speed: 0.05 + Math.random() * 0.05 };
+
+  const bodyGeo = new THREE.BoxGeometry(1.6, 0.6, 3.2);
+  const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.25, metalness: 0.6 });
+  const body = new THREE.Mesh(bodyGeo, bodyMat);
+  body.position.y = 0.6;
+  body.castShadow = true;
+  group.add(body);
+
+  const cabinGeo = new THREE.BoxGeometry(1.4, 0.5, 1.8);
+  const cabinMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.3, metalness: 0.3 });
+  const cabin = new THREE.Mesh(cabinGeo, cabinMat);
+  cabin.position.set(0, 1.1, -0.2);
+  cabin.castShadow = true;
+  group.add(cabin);
+
+  const wheelGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.15, 16);
+  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111111 });
+  [[-0.7, 0.3, 1], [0.7, 0.3, 1], [-0.7, 0.3, -1], [0.7, 0.3, -1]].forEach(pos => {
+    const wheel = new THREE.Mesh(wheelGeo, wheelMat);
+    wheel.rotation.z = Math.PI / 2;
+    wheel.position.set(...pos);
+    group.add(wheel);
+  });
+
+  // Headlights (facing -Z, i.e. forward)
+  const headlightGeo = new THREE.SphereGeometry(0.18, 8, 8);
+  const headlightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 1.5 });
+  [[-0.55, 0.6, -1.5], [0.55, 0.6, -1.5]].forEach(pos => {
+    const hl = new THREE.Mesh(headlightGeo, headlightMat);
+    hl.position.set(...pos);
+    group.add(hl);
+  });
+
+  // Taillights (facing +Z,rear)
+  const taillightGeo = new THREE.SphereGeometry(0.16, 8, 8);
+  const taillightMat = new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 1.2 });
+  [[-0.55, 0.6, 1.5], [0.55, 0.6, 1.5]].forEach(pos => {
+    const tl = new THREE.Mesh(taillightGeo, taillightMat);
+    tl.position.set(...pos);
+    group.add(tl);
+  });
+
+  group.position.set(lane, 0, -70 - Math.random() * 60);
+  return group;
+}
+
+const vehicles = [];
+const maxVehicles = 150;
+let targetVehicleCount = 30;
+let densityPercent = 50;
+
+function spawnCar() {
+  if (vehicles.length >= maxVehicles) return;
+  const lane = laneX[(Math.floor(Math.random() * laneX.length))];
+  const color = laneColors[(Math.floor(Math.random() * laneColors.length))];
+  const car = makeCar(color, lane);
+  car.position.z = -70 - Math.random() * 30;
+  scene.add(car);
+  vehicles.push(car);
+}
+
+// Initial traffic
+for (let i = 0; i < targetVehicleCount; i++) spawnCar();
+
+// Build preview buildings
+function addBuilding(x, z, w, h, d, color) {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.75 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(x, h / 2, z);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+
+  // Simple windows
+  const winGeo = new THREE.PlaneGeometry(0.4, 0.4);
+  const winMat = new THREE.MeshStandardMaterial({ color: 0xfff6c8, emissive: 0xfff6c8, emissiveIntensity: 0.5 });
+  const rows = Math.floor(h / 2.5);
+  for (let r = 0; r < rows; r++) {
+    for (let side = -1; side <= 1; side += 2) {
+      const win = new THREE.Mesh(winGeo, winMat);
+      win.position.set(x + side * (w / 2 + 0.01), 2 + r * 2.5, z);
+      scene.add(win);
+    }
+  }
+}
+
+const palette = [0x8899aa, 0x99aabb, 0x778899, 0xaabbcc, 0x667788, 0x8899bb];
+// Left side buildings
+for (let i = 0; i < 18; i++) {
+  const h = 8 + Math.random() * 22;
+  const z = -65 + i * 8;
+  addBuilding(-15 - Math.random() * 12, z, 6 + Math.random() * 6, h, 7 + Math.random() * 5, palette[i % palette.length]);
+}
+// Right side buildings
+for (let i = 0; i < 18; i++) {
+  const h = 8 + Math.random() * 22;
+  const z = -65 + i * 8;
+  addBuilding(15 + Math.random() * 12, z, 6 + Math.random() * 6, h, 7 + Math.random() * 5, palette[i % palette.length]);
+}
+
+// Camera views
+const views = {
+  overview: { pos: { x: -60, y: 45, z: 70 }, target: { x: 0, y: 0, z: -10 } },
+  top: { pos: { x: 0, y: 90, z: -10 }, target: { x: 0, y: 0, z: -10 } },
+  street: { pos: { x: 0, y: 3, z: 10 }, target: { x: 0, y: 2, z: -30 } },
+  end: { pos: { x: 0, y: 3, z: 70 }, target: { x: 0, y: 0, z: -50 } }
+};
+
+let activeTween = null;
+function flyTo(key) {
+  const v = views[key];
+  if (!v) return;
+  if (activeTween) activeTween.kill();
+  controls.enabled = false;
+  controls.autoRotate = false;
+  const dur = 2.2;
+  activeTween = {
+    kill() {
+      cancelAnimationFrame(id);
+      controls.enabled = true;
+    }
+  };
+  const startPos = { x: camera.position.x, y: camera.position.y, z: camera.position.z };
+  const startTarget = { x: controls.target.x, y: controls.target.y, z: controls.target.z };
+  let t = 0;
+  const id = requestAnimationFrame(function step() {
+    t += 0.016;
+    const p = Math.min(t / dur, 1);
+    const ease = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+    camera.position.set(
+      startPos.x + (v.pos.x - startPos.x) * ease,
+      startPos.y + (v.pos.y - startPos.y) * ease,
+      startPos.z + (v.pos.z - startPos.z) * ease
+    );
+    controls.target.set(
+      startTarget.x + (v.target.x - startTarget.x) * ease,
+      startTarget.y + (v.target.y - startTarget.y) * ease,
+      startTarget.z + (v.target.z - startTarget.z) * ease
+    );
+    if (p < 1) requestAnimationFrame(step);
+    else {
+      controls.enabled = true;
+      activeTween = null;
+    }
+  });
+}
+
+function updateVehicleCount() {
+  const diff = targetVehicleCount - vehicles.length;
+  if (diff > 0) {
+    for (let i = 0; i < diff; i++) spawnCar();
+  } else if (diff < 0 && vehicles.length > 0) {
+    const toRemove = vehicles.splice(vehicles.length + diff, Math.abs(diff));
+    toRemove.forEach(v => scene.remove(v));
+  }
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+document.getElementById('btn-spawn')?.addEventListener('click', () => {
+  for (let i = 0; i < 10; i++) spawnCar();
+});
+
+document.getElementById('btn-density')?.addEventListener('click', (e) => {
+  densityPercent = densityPercent === 50 ? 80 : densityPercent === 80 ? 20 : 50;
+  targetVehicleCount = Math.floor((densityPercent / 100) * maxVehicles);
+  updateVehicleCount();
+  e.target.textContent = `Density: ${densityPercent}%`;
+});
+
+const cameras = ['overview', 'top', 'street', 'end'];
+let cameraIndex = 0;
+document.getElementById('btn-camera')?.addEventListener('click', (e) => {
+  cameraIndex = (cameraIndex + 1) % cameras.length;
+  flyTo(cameras[cameraIndex]);
+  e.target.textContent = `Camera: ${cameras[cameraIndex].charAt(0).toUpperCase() + cameras[cameraIndex].slice(1)}`;
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+
+  // Move vehicles north (-Z direction, one-way)
+  vehicles.forEach((veh, idx) => {
+    veh.position.z += veh.userData.speed;
+    if (veh.position.z > 90) {
+      veh.position.z = -70 - Math.random() * 30;
+      veh.userData.speed = 0.05 + Math.random() * 0.05;
+    }
+  });
+
+  const hud = document.getElementById('hud-text');
+  if (hud) {
+    hud.innerHTML = `Vehicles: ${vehicles.length}<br/>Lane count: ${laneX.length}<br/>Direction: Northbound<br/>Camera: ${cameras[cameraIndex]}`;
+  }
+
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
