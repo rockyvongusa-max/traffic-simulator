@@ -166,78 +166,292 @@ function addStreetlight(xPos, zStart, zEnd, step) {
 addStreetlight(-9.5, 80, -80, 20);
 addStreetlight(9.5, 80, -80, 20);
 
+// Traffic lights - 2 units across the road near the center
+const trafficLights = [];
+const lightColors = {
+  red: { mesh: 0xff2222, emissive: 0xff2222 },
+  yellow: { mesh: 0xffdd44, emissive: 0xffdd44 },
+  green: { mesh: 0x22dd66, emissive: 0x22dd66 },
+};
+const lightOrder = ['red', 'green', 'yellow'];
+const lightDuration = {
+  red: 6,
+  green: 7,
+  yellow: 2,
+};
+
+function makeTrafficLight(x, z) {
+  const group = new THREE.Group();
+
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.8 });
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 4.5), poleMat);
+  pole.position.y = 2.25;
+  group.add(pole);
+
+  const housingGeo = new THREE.BoxGeometry(0.45, 1.2, 0.3);
+  const housing = new THREE.Mesh(housingGeo, poleMat);
+  housing.position.set(0, 4.6, 0);
+  group.add(housing);
+
+  const lights = {};
+  ['red', 'yellow', 'green'].forEach((name, i) => {
+    const geo = new THREE.SphereGeometry(0.14, 12, 12);
+    const mat = new THREE.MeshStandardMaterial({
+      color: lightColors[name].mesh,
+      emissive: lightColors[name].emissive,
+      emissiveIntensity: 1.4,
+    });
+    const sphere = new THREE.Mesh(geo, mat);
+    sphere.position.set(0, 4.9 + i * 0.35, 0.1);
+    group.add(sphere);
+    lights[name] = sphere;
+  });
+  Object.keys(lights).forEach((name) => {
+    lights[name].material.opacity = name === 'green' ? 1 : 0.35;
+    lights[name].material.transparent = true;
+    lights[name].material.needsUpdate = true;
+  });
+
+  group.position.set(x, 0, z);
+  scene.add(group);
+
+  const entry = { group, lights, state: 'red', timer: lightDuration.red, x, z };
+  trafficLights.push(entry);
+  return entry;
+}
+
+makeTrafficLight(-8.5, 5);
+makeTrafficLight(8.5, 5);
+
+function updateTrafficLights(delta) {
+  trafficLights.forEach((tl) => {
+    tl.timer -= delta;
+    if (tl.timer <= 0) {
+      const idx = lightOrder.indexOf(tl.state);
+      tl.state = lightOrder[(idx + 1) % lightOrder.length];
+      tl.timer = lightDuration[tl.state];
+    }
+
+    const intensityByState = { red: 1.6, green: 1.6, yellow: 1.8 };
+    ['red', 'yellow', 'green'].forEach((name) => {
+      const on = name === tl.state;
+      tl.lights[name].material.emissiveIntensity = on ? intensityByState[name] : 0.35;
+      tl.lights[name].material.opacity = on ? 1 : 0.25;
+      tl.lights[name].material.needsUpdate = true;
+    });
+  });
+}
+
+function isTrafficStopped(vehicleZ, nextZ) {
+  return trafficLights.some((tl) => {
+    if (nextZ > vehicleZ && Math.abs(vehicleZ - tl.z) < 3.5 && tl.state === 'red') return true;
+    if (vehicleZ < tl.z && Math.abs(nextZ - tl.z) < 3.5 && tl.state === 'red') return true;
+    return false;
+  });
+}
+
 // Lane center X positions (all lanes moving north: +x to -x direction)
 const laneX = [-6, -2, 2, 6];
-const laneColors = [0xe74c3c, 0xf39c12, 0x3498db, 0x2ecc71];
+const vehiclePalette = [0xe74c3c, 0xf39c12, 0x3498db, 0x2ecc71, 0x8e44ad, 0x1abc9c, 0xf1c40f, 0xe67e22];
 
-function makeCar(color, lane) {
-  const group = new THREE.Group();
-  group.userData = { lane, speed: 0.05 + Math.random() * 0.05 };
-
-  const bodyGeo = new THREE.BoxGeometry(1.6, 0.6, 3.2);
-  const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.25, metalness: 0.6 });
-  const body = new THREE.Mesh(bodyGeo, bodyMat);
-  body.position.y = 0.6;
-  body.castShadow = true;
-  group.add(body);
-
-  const cabinGeo = new THREE.BoxGeometry(1.4, 0.5, 1.8);
-  const cabinMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.3, metalness: 0.3 });
-  const cabin = new THREE.Mesh(cabinGeo, cabinMat);
-  cabin.position.set(0, 1.1, -0.2);
-  cabin.castShadow = true;
-  group.add(cabin);
-
-  const wheelGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.15, 16);
-  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111111 });
-  [[-0.7, 0.3, 1], [0.7, 0.3, 1], [-0.7, 0.3, -1], [0.7, 0.3, -1]].forEach(pos => {
+function makeWheels(group, inset = 0.04) {
+  const wheelGeo = new THREE.CylinderGeometry(0.3 + inset, 0.3 + inset, 0.18, 14);
+  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x181818, roughness: 0.9 });
+  [[-0.77, 0.35, 1.05], [0.77, 0.35, 1.05], [-0.77, 0.35, -1.05], [0.77, 0.35, -1.05]].forEach((pos) => {
     const wheel = new THREE.Mesh(wheelGeo, wheelMat);
     wheel.rotation.z = Math.PI / 2;
     wheel.position.set(...pos);
     group.add(wheel);
   });
+}
 
-  // Headlights (facing -Z, i.e. forward)
-  const headlightGeo = new THREE.SphereGeometry(0.18, 8, 8);
-  const headlightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 1.5 });
-  [[-0.55, 0.6, -1.5], [0.55, 0.6, -1.5]].forEach(pos => {
-    const hl = new THREE.Mesh(headlightGeo, headlightMat);
+function makeHeadlights(group, y, z) {
+  const geo = new THREE.SphereGeometry(0.18, 10, 10);
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 2 });
+  [[-0.58, y, z], [0.58, y, z]].forEach((pos) => {
+    const hl = new THREE.Mesh(geo, mat);
     hl.position.set(...pos);
     group.add(hl);
   });
+}
 
-  // Taillights (facing +Z,rear)
-  const taillightGeo = new THREE.SphereGeometry(0.16, 8, 8);
-  const taillightMat = new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 1.2 });
-  [[-0.55, 0.6, 1.5], [0.55, 0.6, 1.5]].forEach(pos => {
-    const tl = new THREE.Mesh(taillightGeo, taillightMat);
+function makeTaillights(group, y, z) {
+  const geo = new THREE.SphereGeometry(0.16, 10, 10);
+  const mat = new THREE.MeshStandardMaterial({ color: 0xff1a1a, emissive: 0xff1a1a, emissiveIntensity: 1.7 });
+  [[-0.58, y, z], [0.58, y, z]].forEach((pos) => {
+    const tl = new THREE.Mesh(geo, mat);
     tl.position.set(...pos);
     group.add(tl);
   });
+}
+
+function makeVehiclePrototype(kind, color, lane) {
+  const group = new THREE.Group();
+  group.userData = { lane, speed: 0.05 + Math.random() * 0.06, kind };
+
+  if (kind === 'sedan') {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.7, 3.8), new THREE.MeshStandardMaterial({ color, roughness: 0.3, metalness: 0.5 }));
+    body.position.y = 0.7;
+    body.castShadow = true;
+    group.add(body);
+
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.55, 1.7), new THREE.MeshStandardMaterial({ color: 0x0b0b0b, roughness: 0.4 }));
+    cabin.position.set(0, 1.2, -0.1);
+    cabin.castShadow = true;
+    group.add(cabin);
+
+    makeWheels(group);
+    makeHeadlights(group, 0.6, -1.25);
+    makeTaillights(group, 0.6, 1.25);
+  } else if (kind === 'suv') {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.05, 4.1), new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.35 }));
+    body.position.y = 1.05;
+    body.castShadow = true;
+    group.add(body);
+
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.65, 2.0), new THREE.MeshStandardMaterial({ color: 0x0e0e0e, roughness: 0.35 }));
+    cabin.position.set(0, 1.65, -0.05);
+    cabin.castShadow = true;
+    group.add(cabin);
+
+    makeWheels(group, 0.08);
+    makeHeadlights(group, 0.75, -1.3);
+    makeTaillights(group, 0.75, 1.3);
+  } else if (kind === 'hatch') {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.75, 3.3), new THREE.MeshStandardMaterial({ color, roughness: 0.28, metalness: 0.6 }));
+    body.position.y = 0.75;
+    body.castShadow = true;
+    group.add(body);
+
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.7, 1.8), new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 0.35 }));
+    cabin.position.set(0, 1.35, -0.15);
+    cabin.castShadow = true;
+    group.add(cabin);
+
+    makeWheels(group);
+    makeHeadlights(group, 0.6, -1.1);
+    makeTaillights(group, 0.6, 1.1);
+  } else if (kind === 'van') {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.35, 4.6), new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.25 }));
+    body.position.y = 1.35;
+    body.castShadow = true;
+    group.add(body);
+
+    makeWheels(group, 0.05);
+    makeHeadlights(group, 0.75, -1.3);
+    makeTaillights(group, 0.75, 1.3);
+  } else if (kind === 'truck') {
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.25, 2.4), new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.2 }));
+    cab.position.set(0, 1.2, 0.9);
+    cab.castShadow = true;
+    group.add(cab);
+
+    const bed = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.9, 2.2), new THREE.MeshStandardMaterial({ color: 0x334433, roughness: 0.9 }));
+    bed.position.set(0, 0.9, -1.1);
+    bed.castShadow = true;
+    group.add(bed);
+
+    makeWheels(group, 0.05);
+    makeHeadlights(group, 0.75, -1.25);
+    makeTaillights(group, 0.75, 1.25);
+  } else if (kind === 'taxi') {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.7, 3.8), new THREE.MeshStandardMaterial({ color, roughness: 0.3, metalness: 0.5 }));
+    body.position.y = 0.7;
+    body.castShadow = true;
+    group.add(body);
+
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.55, 1.7), new THREE.MeshStandardMaterial({ color: 0x0f0f0f, roughness: 0.35 }));
+    cabin.position.set(0, 1.2, -0.1);
+    cabin.castShadow = true;
+    group.add(cabin);
+
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.18, 0.65), new THREE.MeshStandardMaterial({ color: 0xffe24d, emissive: 0xffe24d, emissiveIntensity: 1.3 }));
+    sign.position.set(0, 1.85, 0.05);
+    group.add(sign);
+
+    makeWheels(group);
+    makeHeadlights(group, 0.6, -1.25);
+    makeTaillights(group, 0.6, 1.25);
+  } else if (kind === 'police') {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.75, 3.8), new THREE.MeshStandardMaterial({ color, roughness: 0.32, metalness: 0.45 }));
+    body.position.y = 0.75;
+    body.castShadow = true;
+    group.add(body);
+
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.6, 1.75), new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 0.35 }));
+    cabin.position.set(0, 1.3, -0.1);
+    cabin.castShadow = true;
+    group.add(cabin);
+
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.12, 0.35), new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.8 }));
+    bar.position.set(0, 1.9, 0.1);
+    group.add(bar);
+
+    makeWheels(group);
+    makeHeadlights(group, 0.6, -1.25);
+    makeTaillights(group, 0.6, 1.25);
+  } else if (kind === 'motorbike') {
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.45, 2.0), new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.55 }));
+    frame.position.y = 0.85;
+    frame.castShadow = true;
+    group.add(frame);
+
+    const rider = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.75, 0.75), new THREE.MeshStandardMaterial({ color: 0x181818, roughness: 0.9 }));
+    rider.position.set(0, 1.5, 0.1);
+    rider.castShadow = true;
+    group.add(rider);
+
+    const wheelGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.125, 14);
+    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111111 });
+    const front = new THREE.Mesh(wheelGeo, wheelMat);
+    front.rotation.z = Math.PI / 2;
+    front.position.set(0.55, 0.35, 0.7);
+    group.add(front);
+    const back = new THREE.Mesh(wheelGeo, wheelMat);
+    back.rotation.z = Math.PI / 2;
+    back.position.set(0.55, 0.35, -0.7);
+    group.add(back);
+    const back2 = new THREE.Mesh(wheelGeo, wheelMat);
+    back2.rotation.z = Math.PI / 2;
+    back2.position.set(-0.55, 0.35, -0.7);
+    group.add(back2);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 10), new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 2.2 }));
+    head.position.set(0.6, 1.05, 1.1);
+    group.add(head);
+
+    const tail = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 10), new THREE.MeshStandardMaterial({ color: 0xff3611, emissive: 0xff3611, emissiveIntensity: 1.9 }));
+    tail.position.set(-0.6, 1.1, -1.05);
+    group.add(tail);
+  }
 
   group.position.set(lane, 0, -70 - Math.random() * 60);
   return group;
 }
 
+// Vehicles
 const vehicles = [];
 const maxVehicles = 150;
 let targetVehicleCount = 30;
 let densityPercent = 50;
+const vehicleTypes = ['sedan', 'suv', 'hatch', 'van', 'truck', 'taxi', 'police', 'motorbike'];
+const vehicleCountMap = {};
 
 function spawnCar() {
   if (vehicles.length >= maxVehicles) return;
   const lane = laneX[(Math.floor(Math.random() * laneX.length))];
-  const color = laneColors[(Math.floor(Math.random() * laneColors.length))];
-  const car = makeCar(color, lane);
-  car.position.z = -70 - Math.random() * 30;
-  scene.add(car);
-  vehicles.push(car);
+  const color = vehiclePalette[(Math.floor(Math.random() * vehiclePalette.length))];
+  const kind = vehicleTypes[(Math.floor(Math.random() * vehicleTypes.length))];
+  const veh = makeVehiclePrototype(kind, color, lane);
+  veh.position.z = -70 - Math.random() * 30;
+  scene.add(veh);
+  vehicles.push(veh);
+  vehicleCountMap[kind] = (vehicleCountMap[kind] || 0) + 1;
 }
 
-// Initial traffic
 for (let i = 0; i < targetVehicleCount; i++) spawnCar();
 
-// Build preview buildings
+// Buildings
 function addBuilding(x, z, w, h, d, color) {
   const geo = new THREE.BoxGeometry(w, h, d);
   const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.75 });
@@ -247,7 +461,6 @@ function addBuilding(x, z, w, h, d, color) {
   mesh.receiveShadow = true;
   scene.add(mesh);
 
-  // Simple windows
   const winGeo = new THREE.PlaneGeometry(0.4, 0.4);
   const winMat = new THREE.MeshStandardMaterial({ color: 0xfff6c8, emissive: 0xfff6c8, emissiveIntensity: 0.5 });
   const rows = Math.floor(h / 2.5);
@@ -261,20 +474,18 @@ function addBuilding(x, z, w, h, d, color) {
 }
 
 const palette = [0x8899aa, 0x99aabb, 0x778899, 0xaabbcc, 0x667788, 0x8899bb];
-// Left side buildings
 for (let i = 0; i < 18; i++) {
   const h = 8 + Math.random() * 22;
   const z = -65 + i * 8;
   addBuilding(-15 - Math.random() * 12, z, 6 + Math.random() * 6, h, 7 + Math.random() * 5, palette[i % palette.length]);
 }
-// Right side buildings
 for (let i = 0; i < 18; i++) {
   const h = 8 + Math.random() * 22;
   const z = -65 + i * 8;
   addBuilding(15 + Math.random() * 12, z, 6 + Math.random() * 6, h, 7 + Math.random() * 5, palette[i % palette.length]);
 }
 
-// Camera views
+// Camera
 const views = {
   overview: { pos: { x: -60, y: 45, z: 70 }, target: { x: 0, y: 0, z: -10 } },
   top: { pos: { x: 0, y: 90, z: -10 }, target: { x: 0, y: 0, z: -10 } },
@@ -360,10 +571,21 @@ function animate() {
   requestAnimationFrame(animate);
   controls.update();
 
-  // Move vehicles north (-Z direction, one-way)
+  const delta = Math.min(0.05, 0.016);
+  updateTrafficLights(delta);
+
   vehicles.forEach((veh, idx) => {
-    veh.position.z += veh.userData.speed;
-    if (veh.position.z > 90) {
+    const speed = veh.userData.speed || 0.08;
+    const nextZ = veh.position.z + speed;
+    const approachingRed = isTrafficStopped(veh.position.z, nextZ);
+    veh.userData.stopped = approachingRed;
+    if (!approachingRed) {
+      veh.userData.braking = false;
+      veh.position.z = nextZ;
+    } else if (!veh.userData.braking) {
+      veh.userData.braking = true;
+    }
+    if (!veh.userData.braking && veh.position.z > 90) {
       veh.position.z = -70 - Math.random() * 30;
       veh.userData.speed = 0.05 + Math.random() * 0.05;
     }
@@ -371,7 +593,9 @@ function animate() {
 
   const hud = document.getElementById('hud-text');
   if (hud) {
-    hud.innerHTML = `Vehicles: ${vehicles.length}<br/>Lane count: ${laneX.length}<br/>Direction: Northbound<br/>Camera: ${cameras[cameraIndex]}`;
+    const state = trafficLights[0]?.state || 'red';
+    const counts = vehicleTypes.map((k) => `${k}: ${vehicleCountMap[k] || 0}`).join(' | ');
+    hud.innerHTML = `Vehicles: ${vehicles.length}<br/>Lane count: ${laneX.length}<br/>Direction: Northbound<br/>Traffic light: ${state.toUpperCase()}<br/>Mix: ${counts}<br/>Camera: ${cameras[cameraIndex]}`;
   }
 
   renderer.render(scene, camera);
